@@ -1,0 +1,32 @@
+services:
+  mariadb:
+    image: mariadb:11.4
+    container_name: ofertomat-mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ofertomat_root_password
+      MARIADB_DATABASE: ofertomat_ai
+      MARIADB_USER: ofertomat
+      MARIADB_PASSWORD: ofertomat_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  adminer:
+    image: adminer:4
+    container_name: ofertomat-adminer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+volumes:
+  mariadb_data:
