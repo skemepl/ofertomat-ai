@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/comparisonmatrix.tsx","./src/components/dashboard.tsx","./src/components/layout.tsx","./src/components/multisourcedropzone.tsx","./src/data/mockproject.ts","./src/lib/api.ts","./src/lib/excelexport.ts","./src/lib/formatters.ts","./src/types/index.ts"],"version":"5.9.3"}
