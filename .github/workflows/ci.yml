@@ -9,6 +9,8 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: "mysql://ofertomat:ofertomat_password@localhost:3306/ofertomat_ai"
 
     steps:
       - name: Checkout repository
@@ -17,7 +19,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -25,8 +27,6 @@ jobs:
 
       - name: Generate Prisma Client
         run: npm run db:generate
-        env:
-          DATABASE_URL: "mysql://ofertomat:ofertomat_password@localhost:3306/ofertomat_ai"
 
       - name: Typecheck & build backend
         run: npm run build --workspace=backend
