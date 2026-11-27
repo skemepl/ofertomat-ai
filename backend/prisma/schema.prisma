@@ -1,0 +1,247 @@
+// OfertoMat AI — Hunchos Software
+// Kompletny schemat bazy danych MariaDB / MySQL (Prisma ORM)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProjectStatus {
+  DRAFT
+  PROCESSING
+  READY
+  COMPLETED
+  ARCHIVED
+}
+
+enum OfferSourceType {
+  PDF
+  XLSX
+  CSV
+  EMAIL_TEXT
+}
+
+enum OfferParseStatus {
+  PENDING
+  PARSING
+  PARSED
+  NEEDS_REVIEW
+  FAILED
+}
+
+enum Currency {
+  PLN
+  EUR
+  USD
+  GBP
+}
+
+enum UnitType {
+  SZT
+  M2
+  MB
+  KG
+  KPL
+  L
+  OPAK
+}
+
+enum AvailabilityStatus {
+  IN_STOCK        // Dostępny od ręki
+  LOW_STOCK       // Mała ilość / na wyczerpaniu
+  ON_ORDER        // Na zamówienie (wydłużony czas realizacji)
+  OUT_OF_STOCK    // Brak magazynowy
+  UNKNOWN         // Nie podano w ofercie
+}
+
+/// Projekt / Zapytanie ofertowe (grupuje do 10 ofert od różnych dostawców)
+model Project {
+  id                  String        @id @default(cuid())
+  code                String        @unique @db.VarChar(32) // np. ZAP/2026/0042
+  name                String        @db.VarChar(255)
+  clientName          String?       @db.VarChar(255)
+  description         String?       @db.Text
+  status              ProjectStatus @default(DRAFT)
+  targetCurrency      Currency      @default(PLN)
+  defaultMarginType   String        @default("PERCENT") @db.VarChar(16) // PERCENT | FIXED_PLN
+  defaultMarginValue  Decimal       @default(15.00) @db.Decimal(12, 2)
+  estimatedSavingsPln Decimal       @default(0.00) @db.Decimal(14, 2)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  offers              Offer[]
+  selections          ProjectSelection[]
+
+  @@index([status, updatedAt])
+}
+
+/// Dostawca / Hurtownia (automatycznie rozpoznawana lub tworzona przy imporcie)
+model Supplier {
+  id                String   @id @default(cuid())
+  name              String   @db.VarChar(255)
+  normalizedName    String   @unique @db.VarChar(255)
+  taxId             String?  @db.VarChar(32) // NIP
+  email             String?  @db.VarChar(255)
+  phone             String?  @db.VarChar(64)
+  avgLeadTimeDays   Int?
+  notes             String?  @db.Text
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  offers            Offer[]
+  priceHistory      PriceHistory[]
+
+  @@index([normalizedName])
+}
+
+/// Pojedyncza oferta cenowa (plik PDF/XLSX/CSV lub wklejony e-mail)
+model Offer {
+  id                String           @id @default(cuid())
+  projectId         String
+  supplierId        String
+  sourceType        OfferSourceType
+  originalFileName  String?          @db.VarChar(255)
+  fileHash          String?          @db.VarChar(64)
+  offerNumber       String?          @db.VarChar(128)
+  offerDate         DateTime?
+  validUntil        DateTime?
+  currency          Currency         @default(PLN)
+  exchangeRateToPln Decimal          @default(1.0000) @db.Decimal(10, 4) // Kurs średni NBP
+  exchangeRateDate  DateTime?
+  deliveryTerms     String?          @db.VarChar(255) // np. DAP Warszawa, odbiór własny, koszt transportu 350 zł
+  leadTimeDays      Int?             // Globalny termin realizacji oferty w dniach roboczych
+  paymentTerms      String?          @db.VarChar(128) // np. Przelew 30 dni
+  parseStatus       OfferParseStatus @default(PENDING)
+  parseError        String?          @db.Text
+  parseConfidence   Float            @default(1.0)
+  rawExtractedText  String?          @db.LongText
+  rawLlmJson        Json?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  project           Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  supplier          Supplier         @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  items             OfferItem[]
+
+  @@index([projectId])
+  @@index([supplierId])
+  @@index([parseStatus])
+}
+
+/// Kanoniczny produkt w bazie wiedzy (łączy pozycje o różnych nazwach z wielu ofert i projektów)
+model CanonicalProduct {
+  id                String   @id @default(cuid())
+  canonicalName     String   @db.VarChar(255)
+  normalizedKey     String   @unique @db.VarChar(255) // Klucz znormalizowany (tokeny + wymiary + RAL)
+  manufacturerSku   String?  @db.VarChar(128)
+  category          String?  @db.VarChar(128)
+  baseUnit          UnitType @default(SZT)
+  attributesJson    Json?    // Wyekstrahowane cechy: { thicknessMm: 100, color: "RAL7016", core: "PIR" }
+  embeddingJson     Json?    // Opcjonalny wektor embeddingu (number[]) dla dopasowania semantycznego
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  offerItems        OfferItem[]
+  priceHistory      PriceHistory[]
+  selections        ProjectSelection[]
+
+  @@index([manufacturerSku])
+  @@index([normalizedKey])
+}
+
+/// Znormalizowana pozycja oferty — odpowiada 1:1 schematowi ekstrakcji AI
+model OfferItem {
+  id                      String             @id @default(cuid())
+  offerId                 String
+  canonicalProductId      String
+  lineNumber              Int                @default(1)
+
+  // Pola z ujednoliconego schematu JSON (Structured Outputs)
+  nazwaOryginalna         String             @db.VarChar(500)
+  nazwaZnormalizowana     String             @db.VarChar(255)
+  kodProducentaSku        String?            @db.VarChar(128)
+  ilosc                   Decimal            @db.Decimal(14, 4)
+  jednostka               UnitType           @default(SZT)
+  cenaNettoJedn           Decimal            @db.Decimal(14, 4) // W walucie oferty (po przeliczeniu na baseUnit)
+  cenaNettoJednPln        Decimal            @db.Decimal(14, 4) // Przeliczona na PLN po kursie NBP
+  wartoscNetto            Decimal            @db.Decimal(14, 2) // W walucie oferty
+  wartoscNettoPln         Decimal            @db.Decimal(14, 2) // W PLN
+  stawkaVat               Decimal            @default(23.00) @db.Decimal(5, 2)
+  dostepnosc              AvailabilityStatus @default(UNKNOWN)
+  dostepnoscOpis          String?            @db.VarChar(255)
+  czasDostawyDni          Int?
+
+  // Metadane normalizacji jednostek i jakości ekstrakcji
+  przeliczonoZJednostki   String?            @db.VarChar(32)  // np. "OPAK" -> "M2"
+  wspolczynnikPrzeliczenia Decimal?          @db.Decimal(12, 4) // np. 3.6000 m2/paczka
+  oryginalnaCenaJedn      Decimal?           @db.Decimal(14, 4)
+  pewnoscDopasowania      Float              @default(1.0)
+  wymagaWeryfikacji       Boolean            @default(false)
+  uwagiParsowania         String?            @db.VarChar(500)
+  reczniePoprawione       Boolean            @default(false)
+
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  offer                   Offer              @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  canonicalProduct        CanonicalProduct   @relation(fields: [canonicalProductId], references: [id], onDelete: Restrict)
+  selections              ProjectSelection[]
+
+  @@index([offerId])
+  @@index([canonicalProductId])
+  @@index([kodProducentaSku])
+}
+
+/// Wybór użytkownika w Macierzy Porównawczej (Split Order / ręczny wybór + marża per pozycja)
+model ProjectSelection {
+  id                  String   @id @default(cuid())
+  projectId           String
+  canonicalProductId  String
+  selectedOfferItemId String
+  customMarginType    String?  @db.VarChar(16) // null = użyj domyślnej marży projektu
+  customMarginValue   Decimal? @db.Decimal(12, 2)
+  updatedAt           DateTime @updatedAt
+
+  project             Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canonicalProduct    CanonicalProduct @relation(fields: [canonicalProductId], references: [id], onDelete: Cascade)
+  selectedOfferItem   OfferItem        @relation(fields: [selectedOfferItemId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, canonicalProductId])
+}
+
+/// Baza wiedzy — historia cen zakupu SKU/produktów z poprzednich miesięcy (wykrywanie podwyżek)
+model PriceHistory {
+  id                  String   @id @default(cuid())
+  canonicalProductId  String
+  supplierId          String
+  sku                 String?  @db.VarChar(128)
+  unit                UnitType
+  unitPriceNetPln     Decimal  @db.Decimal(14, 4)
+  originalCurrency    Currency @default(PLN)
+  originalUnitPrice   Decimal  @db.Decimal(14, 4)
+  recordedAt          DateTime @default(now())
+  sourceProjectCode   String?  @db.VarChar(32)
+
+  canonicalProduct    CanonicalProduct @relation(fields: [canonicalProductId], references: [id], onDelete: Cascade)
+  supplier            Supplier         @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@index([canonicalProductId, recordedAt])
+  @@index([sku, recordedAt])
+  @@index([supplierId, recordedAt])
+}
+
+/// Cache średnich kursów walut z API NBP (tabela A)
+model ExchangeRate {
+  id            String   @id @default(cuid())
+  currency      Currency
+  rateDate      DateTime @db.Date
+  midRateToPln  Decimal  @db.Decimal(10, 4)
+  nbpTableNo    String?  @db.VarChar(64)
+  fetchedAt     DateTime @default(now())
+
+  @@unique([currency, rateDate])
+}
